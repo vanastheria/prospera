@@ -131,6 +131,7 @@ var joy_center := Vector2(150, 570)
 
 func _ready() -> void:
 	if OS.has_feature("prospera_web"):
+		set_process(false); set_process_unhandled_input(false)
 		get_tree().change_scene_to_file.call_deferred("res://scenes/multiplayer.tscn")
 		return
 	rng.seed = 42

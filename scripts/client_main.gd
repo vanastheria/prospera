@@ -23,6 +23,11 @@ var hint: Label
 var cam := Vector2.ZERO
 var buttons := [] # [button, group]
 var connected := false
+var connecting := false
+var page_protocol := ""
+var query_server := ""
+var reg_btn: Button
+var join_btn: Button
 var label_queue := [] # [center, text, priority]
 var avoid_rects := [] # building/character screen rects labels should not cover
 const TW := 64.0
@@ -37,6 +42,15 @@ func iso(p: Vector2) -> Vector2: return Vector2((p.x - p.y) * TW * 0.5, (p.x + p
 
 func _ready() -> void:
 	RenderingServer.set_default_clear_color(Color(0.1, 0.35, 0.6))
+	if OS.has_feature("web"):
+		var win = JavaScriptBridge.get_interface("window")
+		if win != null and win.location != null:
+			page_protocol = str(win.location.protocol)
+			for pair in str(win.location.search).trim_prefix("?").split("&"):
+				if pair.begins_with("server="):
+					query_server = pair.trim_prefix("server=").uri_decode()
+	multiplayer.connection_failed.connect(_on_connection_failed)
+	multiplayer.server_disconnected.connect(_on_server_disconnected)
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string("res://config/prospera_config.json"))
 	if parsed is Dictionary: cfg = parsed
 	for k in ["bld_tool_shop", "bld_land_office", "bld_gold_buyer", "bld_inn", "cole_se_1", "june_se_1",
@@ -52,9 +66,9 @@ func _ready() -> void:
 	name_edit = LineEdit.new(); name_edit.placeholder_text = "Account name"; name_edit.position = Vector2(28, 50); name_edit.size = Vector2(170, 36); login_box.add_child(name_edit)
 	pass_edit = LineEdit.new(); pass_edit.placeholder_text = "Password"; pass_edit.secret = true
 	pass_edit.position = Vector2(206, 50); pass_edit.size = Vector2(150, 36); login_box.add_child(pass_edit)
-	var reg := Button.new(); reg.text = "Register"; reg.position = Vector2(364, 50); reg.size = Vector2(100, 36); login_box.add_child(reg)
+	reg_btn = Button.new(); var reg := reg_btn; reg.text = "Register"; reg.position = Vector2(364, 50); reg.size = Vector2(100, 36); login_box.add_child(reg)
 	reg.pressed.connect(func(): _auth(true))
-	var join := Button.new(); join.text = "Login"; join.position = Vector2(472, 50); join.size = Vector2(90, 36); login_box.add_child(join)
+	join_btn = Button.new(); var join := join_btn; join.text = "Login"; join.position = Vector2(472, 50); join.size = Vector2(90, 36); login_box.add_child(join)
 	join.pressed.connect(func(): _auth(false))
 	hud = Label.new(); hud.position = Vector2(20, 16); ui.add_child(hud)
 	status = Label.new(); status.position = Vector2(20, 42); ui.add_child(status)
@@ -80,7 +94,7 @@ func _ready() -> void:
 		b.pressed.connect(func(): _act(act, args))
 		buttons.append([b, a[3]])
 		y += 38
-	status.text = "Register, then login. Tap a plot to see its status. WASD/right-click to walk."
+	status.text = _offline_notice() if _mixed_content_blocked() else "Register, then login. Tap a plot to see its status. WASD/right-click to walk."
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--screenshot="):
 			name_edit.text = "Cole"; pass_edit.text = "prospera-test"
@@ -97,20 +111,66 @@ func _ready() -> void:
 func _server_url() -> String:
 	# Address lives in config/prospera_config.json ("server_url").
 	# LAN friend: set it to ws://<host-LAN-IP>:7777, or override --host=/--url=
+	# Web: ?server=wss://host:port in the page URL overrides the config.
+	if query_server != "": return query_server
 	var url := str(cfg.get("server_url", "ws://127.0.0.1:7777"))
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--url="): url = a.trim_prefix("--url=")
 		if a.begins_with("--host="): url = "ws://" + a.trim_prefix("--host=") + ":" + str(int(cfg.get("server_port", 7777)))
 	return url
 
+func _mixed_content_blocked() -> bool:
+	# An https:// page may not open an insecure ws:// socket; browsers block
+	# it and Godot's web socket layer can crash ("null function") on the
+	# blocked attempt. Never try: explain instead.
+	return page_protocol == "https:" and _server_url().begins_with("ws://")
+
+func _offline_notice() -> String:
+	return "Server belum online: halaman https tidak bisa terhubung ke " + _server_url() + " (ws:// tidak aman). Server multiplayer masih lokal/LAN; nanti pakai wss:// setelah hosting disetujui. Kamu tetap bisa melihat peta Port Prospera."
+
+func _set_auth_enabled(on: bool) -> void:
+	if reg_btn != null: reg_btn.disabled = not on
+	if join_btn != null: join_btn.disabled = not on
+
+func _reset_connection(msg: String) -> void:
+	connected = false; connecting = false; logged_in = false
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	login_box.visible = true
+	_set_auth_enabled(true)
+	status.text = msg
+
+func _on_connection_failed() -> void:
+	if connecting or connected:
+		_reset_connection("Gagal terhubung ke server " + _server_url() + ". Pastikan server jalan, lalu coba lagi.")
+
+func _on_server_disconnected() -> void:
+	if connected:
+		_reset_connection("Terputus dari server. Login lagi untuk melanjutkan.")
+
 func _auth(register: bool) -> void:
+	if name_edit.text.strip_edges() == "" or pass_edit.text == "":
+		status.text = "Isi nama akun dan password dulu."; return
+	if _mixed_content_blocked():
+		status.text = _offline_notice(); return
+	if connecting: return
 	if not connected:
+		connecting = true; _set_auth_enabled(false)
+		status.text = "Menghubungkan ke " + _server_url() + " ..."
 		var peer := WebSocketMultiplayerPeer.new()
 		# wss:// URLs get TLS automatically from the scheme in Godot 4.
 		if peer.create_client(_server_url()) != OK:
-			status.text = "Cannot connect to " + _server_url(); return
+			_reset_connection("Alamat server tidak valid: " + _server_url()); return
 		multiplayer.multiplayer_peer = peer
-		await multiplayer.connected_to_server
+		var waited := 0.0
+		while connecting and multiplayer.multiplayer_peer != null \
+				and multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED \
+				and waited < 8.0:
+			await get_tree().create_timer(0.1).timeout
+			waited += 0.1
+		if not connecting: return # connection_failed handler already explained
+		connecting = false; _set_auth_enabled(true)
+		if multiplayer.multiplayer_peer == null or multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+			_reset_connection("Server tidak menjawab di " + _server_url() + ". Pastikan server jalan, lalu coba lagi."); return
 		connected = true
 	if register: rpc_register.rpc_id(1, name_edit.text, pass_edit.text)
 	else: rpc_login.rpc_id(1, name_edit.text, pass_edit.text)
@@ -121,6 +181,8 @@ func _my_plot() -> Dictionary:
 	return {}
 
 func _act(act: String, args: Dictionary) -> void:
+	if not connected:
+		status.text = _offline_notice() if _mixed_content_blocked() else "Login dulu untuk bermain."; return
 	if act in ["survey", "rent"]: args["x"] = spot.x; args["y"] = spot.y
 	if act in ["mine", "renew"]:
 		var p := _my_plot()
@@ -160,7 +222,7 @@ func _process(delta: float) -> void:
 	elif target.x >= 0 and player.distance_to(target) > 0.2:
 		player += (target - player).normalized() * delta * 6.0
 	player = player.clamp(Vector2(5, 5), Vector2(59, 59))
-	if connected and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
+	if connected and multiplayer.multiplayer_peer != null and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
 		rpc_move.rpc_id(1, player.x, player.y)
 	cam = get_viewport_rect().size * 0.5 - Vector2((player.x - player.y) * TW * 0.5, (player.x + player.y) * TH * 0.5)
 	var group := _near_group()

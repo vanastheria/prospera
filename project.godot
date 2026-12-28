@@ -3,6 +3,7 @@ config_version=5
 [application]
 config/name="Prospera"
 run/main_scene="res://scenes/main.tscn"
+run/main_scene.prospera_web="res://scenes/multiplayer.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 [display]
 window/size/viewport_width=1280
