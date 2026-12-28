@@ -1,0 +1,17 @@
+# Fly.io template — do not deploy without Van's approval.
+app = "prospera"
+primary_region = "sin" # Singapore, closest to Indonesia
+[build]
+  # image must contain Godot headless + this project; see HOSTING.md
+[http_service]
+  internal_port = 7777
+  force_https = true
+  auto_stop_machines = false # game world must stay online (offline production)
+  auto_start_machines = true
+  min_machines_running = 1
+[[mounts]]
+  source = "prospera_data"
+  destination = "/data"
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

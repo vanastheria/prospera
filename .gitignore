@@ -1,0 +1,17 @@
+*.apk
+*.apk.idsig
+.godot/
+screenshot*.png
+asset-*.png
+banding-*.png
+sebelum-*.png
+sesudah-*.png
+peta-*.png
+peta-*.jpg
+assets/
+docs/*.wasm
+docs/*.pck
+docs/*.js
+docs/*.png
+docs/*.ico
+*save*.json

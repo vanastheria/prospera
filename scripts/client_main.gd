@@ -1,0 +1,355 @@
+extends Node2D
+@rpc("any_peer", "reliable") func rpc_register(_n: String, _p: String) -> void: pass
+@rpc("any_peer", "reliable") func rpc_login(_n: String, _p: String) -> void: pass
+@rpc("any_peer", "reliable") func rpc_action(_a: String, _args: Dictionary) -> void: pass
+@rpc("any_peer", "unreliable") func rpc_move(_x: float, _y: float) -> void: pass
+# Prospera multiplayer client, stage 1 fixed: accounts, single-player assets,
+# proximity buttons, tap-a-plot info. Port Prospera only.
+var state := {}
+var positions := {}
+var player := Vector2(32, 54)
+var target := Vector2(-1, -1)
+var spot := Vector2(24, 40)
+var tex := {}
+var name_edit: LineEdit
+var pass_edit: LineEdit
+var login_box: Control
+var logged_in := false
+var cfg := {}
+var status: Label
+var hud: Label
+var plot_info: Label
+var hint: Label
+var cam := Vector2.ZERO
+var buttons := [] # [button, group]
+var connected := false
+var label_queue := [] # [center, text, priority]
+var avoid_rects := [] # building/character screen rects labels should not cover
+const TW := 64.0
+const TH := 32.0
+const BUILDINGS := [
+	["bld_tool_shop", Vector2(29, 53), "Tool Shop", "tool"],
+	["bld_land_office", Vector2(35, 53), "Land Office", "land"],
+	["bld_gold_buyer", Vector2(29, 49), "Gold Buyer", "gold"],
+	["bld_inn", Vector2(35, 49), "Inn", "inn"]]
+
+func iso(p: Vector2) -> Vector2: return Vector2((p.x - p.y) * TW * 0.5, (p.x + p.y) * TH * 0.5) + cam
+
+func _ready() -> void:
+	RenderingServer.set_default_clear_color(Color(0.1, 0.35, 0.6))
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string("res://config/prospera_config.json"))
+	if parsed is Dictionary: cfg = parsed
+	for k in ["bld_tool_shop", "bld_land_office", "bld_gold_buyer", "bld_inn", "cole_se_1", "june_se_1",
+			"icon_pickaxe", "obj_dock_ship", "obj_plot", "obj_tree", "obj_gold_rock", "obj_crate", "obj_barrel",
+			"tile_grass", "tile_sand", "tile_water", "tile_path", "tile_forest", "tile_jungle", "tile_hill", "tile_rock"]:
+		var path := "res://assets/%s.png" % k
+		if ResourceLoader.exists(path): tex[k] = load(path)
+	var ui := CanvasLayer.new(); add_child(ui)
+	login_box = Control.new(); ui.add_child(login_box)
+	var panel := Panel.new(); panel.position = Vector2(14, 12); panel.size = Vector2(566, 92); login_box.add_child(panel)
+	var title := Label.new(); title.text = "Prospera — login  (server: %s)" % _server_url()
+	title.position = Vector2(28, 20); login_box.add_child(title)
+	name_edit = LineEdit.new(); name_edit.placeholder_text = "Account name"; name_edit.position = Vector2(28, 50); name_edit.size = Vector2(170, 36); login_box.add_child(name_edit)
+	pass_edit = LineEdit.new(); pass_edit.placeholder_text = "Password"; pass_edit.secret = true
+	pass_edit.position = Vector2(206, 50); pass_edit.size = Vector2(150, 36); login_box.add_child(pass_edit)
+	var reg := Button.new(); reg.text = "Register"; reg.position = Vector2(364, 50); reg.size = Vector2(100, 36); login_box.add_child(reg)
+	reg.pressed.connect(func(): _auth(true))
+	var join := Button.new(); join.text = "Login"; join.position = Vector2(472, 50); join.size = Vector2(90, 36); login_box.add_child(join)
+	join.pressed.connect(func(): _auth(false))
+	hud = Label.new(); hud.position = Vector2(20, 16); ui.add_child(hud)
+	status = Label.new(); status.position = Vector2(20, 42); ui.add_child(status)
+	hint = Label.new(); hint.position = Vector2(20, 66); ui.add_child(hint)
+	plot_info = Label.new(); plot_info.position = Vector2(20, 640); plot_info.add_theme_font_size_override("font_size", 18); ui.add_child(plot_info)
+	# group: tool=near Tool Shop, land=near Land Office, gold=near Gold Buyer,
+	# river=near river, mine=near own plot
+	var actions := [
+		["Buy Wooden Pick (80)", "buy_tool", {"index": 0}, "tool"],
+		["Survey tapped plot (10)", "survey", {}, "land"],
+		["Rent tapped plot 30d (100)", "rent", {"days": 30}, "land"],
+		["Rent tapped plot 60d (180)", "rent", {"days": 60}, "land"],
+		["Rent tapped plot 180d (450)", "rent", {"days": 180}, "land"],
+		["Renew my plot 30d", "renew", {"days": 30}, "land"],
+		["Sell all gold", "sell", {}, "gold"],
+		["Collect warehouse", "collect", {}, "gold"],
+		["Mine my plot", "mine", {}, "mine"],
+		["Pan river (free)", "pan", {}, "river"]]
+	var y := 96
+	for a in actions:
+		var b := Button.new(); b.text = a[0]; b.position = Vector2(20, y); b.size = Vector2(240, 32); b.visible = false; ui.add_child(b)
+		var act: String = a[1]; var args: Dictionary = a[2].duplicate()
+		b.pressed.connect(func(): _act(act, args))
+		buttons.append([b, a[3]])
+		y += 38
+	status.text = "Register, then login. Tap a plot to see its status. WASD/right-click to walk."
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--screenshot="):
+			name_edit.text = "Cole"; pass_edit.text = "prospera-test"
+			_auth(true)
+			await get_tree().create_timer(1.2).timeout
+			_auth(false)
+			await get_tree().create_timer(1.5).timeout
+			player = Vector2(30.5, 52.0) # beside Tool Shop: its button shows
+			spot = Vector2(24, 40); _update_plot_info()
+			await get_tree().create_timer(0.6).timeout
+			get_viewport().get_texture().get_image().save_png(a.trim_prefix("--screenshot="))
+			get_tree().quit()
+
+func _server_url() -> String:
+	# Address lives in config/prospera_config.json ("server_url").
+	# LAN friend: set it to ws://<host-LAN-IP>:7777, or override --host=/--url=
+	var url := str(cfg.get("server_url", "ws://127.0.0.1:7777"))
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--url="): url = a.trim_prefix("--url=")
+		if a.begins_with("--host="): url = "ws://" + a.trim_prefix("--host=") + ":" + str(int(cfg.get("server_port", 7777)))
+	return url
+
+func _auth(register: bool) -> void:
+	if not connected:
+		var peer := WebSocketMultiplayerPeer.new()
+		# wss:// URLs get TLS automatically from the scheme in Godot 4.
+		if peer.create_client(_server_url()) != OK:
+			status.text = "Cannot connect to " + _server_url(); return
+		multiplayer.multiplayer_peer = peer
+		await multiplayer.connected_to_server
+		connected = true
+	if register: rpc_register.rpc_id(1, name_edit.text, pass_edit.text)
+	else: rpc_login.rpc_id(1, name_edit.text, pass_edit.text)
+
+func _my_plot() -> Dictionary:
+	for p in state.get("plots", []):
+		if p.owner == state.get("name", ""): return p
+	return {}
+
+func _act(act: String, args: Dictionary) -> void:
+	if act in ["survey", "rent"]: args["x"] = spot.x; args["y"] = spot.y
+	if act in ["mine", "renew"]:
+		var p := _my_plot()
+		if p.is_empty(): status.text = "You have no plot yet"; return
+		args["plot_id"] = p.id
+	rpc_action.rpc_id(1, act, args)
+
+@rpc("authority", "reliable") func rpc_state(s: Dictionary) -> void:
+	state = s
+	if not logged_in:
+		logged_in = true
+		login_box.visible = false # login form disappears once inside
+	hud.text = "%s  Coins %d  Gold %.1fg  Warehouse %.1fg  Day %.1f  Price %.1f/g  Tool %s" % [
+		s.name, s.coins, s.gold, s.warehouse, s.day, s.price,
+		"none" if int(s.tool) < 0 else s.tools[int(s.tool)].name]
+	_update_plot_info()
+	queue_redraw()
+
+@rpc("authority", "reliable") func rpc_result(ok: bool, msg: String, _data: Dictionary) -> void:
+	status.text = ("OK: " if ok else "No: ") + msg
+
+@rpc("authority", "unreliable") func rpc_positions(p: Dictionary) -> void:
+	positions = p; queue_redraw()
+
+func _near_group() -> String:
+	for b in BUILDINGS:
+		if player.distance_to(b[1]) <= 3.5: return b[3]
+	var p := _my_plot()
+	if not p.is_empty() and player.distance_to(Vector2(p.x, p.y)) <= 3.5: return "mine"
+	if absf(player.x - (20.0 + sin(player.y * 0.4) * 2.0)) <= 2.5 and player.y > 13.0 and player.y < 58.0:
+		return "river"
+	return ""
+
+func _process(delta: float) -> void:
+	var v := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	if v != Vector2.ZERO: target = Vector2(-1, -1); player += v * delta * 6.0
+	elif target.x >= 0 and player.distance_to(target) > 0.2:
+		player += (target - player).normalized() * delta * 6.0
+	player = player.clamp(Vector2(5, 5), Vector2(59, 59))
+	if connected and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
+		rpc_move.rpc_id(1, player.x, player.y)
+	cam = get_viewport_rect().size * 0.5 - Vector2((player.x - player.y) * TW * 0.5, (player.x + player.y) * TH * 0.5)
+	var group := _near_group()
+	for entry in buttons: entry[0].visible = entry[1] == group
+	hint.text = "" if group == "" else "Near: " + group
+	queue_redraw()
+
+func _unhandled_input(e: InputEvent) -> void:
+	if e is InputEventMouseButton and e.pressed:
+		var s: Vector2 = e.position - cam
+		var gx := (s.x / (TW * 0.5) + s.y / (TH * 0.5)) * 0.5
+		var gy := (s.y / (TH * 0.5) - s.x / (TW * 0.5)) * 0.5
+		if e.button_index == MOUSE_BUTTON_LEFT:
+			spot = Vector2(roundf(gx), roundf(gy)) # tap a plot: select + info
+			_update_plot_info()
+		elif e.button_index == MOUSE_BUTTON_RIGHT:
+			target = Vector2(gx, gy) # right-click walks
+
+func _plot_at(p: Vector2) -> Dictionary:
+	for plot in state.get("plots", []):
+		if Vector2(plot.x, plot.y).distance_to(p) <= 1.6: return plot
+	return {}
+
+func _update_plot_info() -> void:
+	var plot := _plot_at(spot)
+	if plot.is_empty():
+		plot_info.text = "Plot (%d,%d): EMPTY — survey/rent at the Land Office" % [int(spot.x), int(spot.y)]
+	elif str(plot.owner) == "":
+		plot_info.text = "Plot (%d,%d): EMPTY (old mine building stands here)" % [int(plot.x), int(plot.y)]
+	else:
+		var left := float(plot.expiry_day) - float(state.get("day", 0))
+		var building := "building, ready day %.1f" % float(plot.build_done_day) \
+			if float(state.get("day", 0)) < float(plot.build_done_day) else "mine ready"
+		plot_info.text = "Plot (%d,%d): RENTED by %s — %.1f days left, %s" % [
+			int(plot.x), int(plot.y), plot.owner, maxf(left, 0.0), building]
+
+func _tile_key(x: int, y: int) -> String:
+	var e := Vector2(x - 32, y - 32).length()
+	if e > 27.4: return "tile_water"
+	if e > 25.6: return "tile_sand"
+	if x == 32 and y >= 30: return "tile_path"
+	if y < 14: return "tile_hill"
+	if x < 18: return "tile_forest"
+	if x > 45 and y > 34: return "tile_jungle"
+	return "tile_grass"
+
+func _draw() -> void:
+	label_queue.clear(); avoid_rects.clear()
+	for y in range(maxi(0, int(player.y) - 18), mini(64, int(player.y) + 19)):
+		for x in range(maxi(0, int(player.x) - 18), mini(64, int(player.x) + 19)):
+			var p := iso(Vector2(x, y))
+			var key := _tile_key(x, y)
+			if tex.has(key):
+				draw_texture_rect(tex[key], Rect2(p - Vector2(TW / 2 + 2, TH / 2 + 1), Vector2(TW + 4, TH + 2)), false)
+			else:
+				draw_colored_polygon(PackedVector2Array([p + Vector2(0, -TH/2), p + Vector2(TW/2, 0), p + Vector2(0, TH/2), p + Vector2(-TW/2, 0)]), Color(0.45, 0.75, 0.4))
+	_draw_river()
+	# deterministic trees away from town/road
+	for i in range(90):
+		var tx := 8.0 + fmod(i * 37.7, 48.0); var ty := 8.0 + fmod(i * 23.3, 44.0)
+		if Vector2(tx, ty).distance_to(Vector2(32, 51)) < 9.0 or absf(tx - 32.0) < 2.0: continue
+		if Vector2(tx - 32, ty - 32).length() > 25.0: continue
+		if absf(tx - (20.0 + sin(ty * 0.4) * 2.0)) < 2.2: continue # keep the river clear
+		var p := iso(Vector2(tx, ty))
+		draw_ellipse_shadow(p, 26)
+		if tex.has("obj_tree"): draw_texture_rect(tex["obj_tree"], Rect2(p - Vector2(38, 78), Vector2(76, 80)), false)
+	_draw_dock()
+	# buildings on land along the road (single-player assets)
+	for b in BUILDINGS:
+		var p := iso(b[1])
+		draw_ellipse_shadow(p, 62)
+		if tex.has(b[0]): draw_texture_rect(tex[b[0]], Rect2(p - Vector2(75, 138), Vector2(150, 150)), false)
+		avoid_rects.append(Rect2(p - Vector2(75, 138), Vector2(150, 150)))
+		_queue_label(p + Vector2(0, 30), b[2], 50)
+	# tapped plot highlight
+	var sp := iso(spot)
+	draw_polyline(PackedVector2Array([sp + Vector2(0, -TH/2), sp + Vector2(TW/2, 0), sp + Vector2(0, TH/2), sp + Vector2(-TW/2, 0), sp + Vector2(0, -TH/2)]), Color(1, 0.9, 0.2), 3.0)
+	for plot in state.get("plots", []):
+		var p := iso(Vector2(plot.x, plot.y))
+		draw_ellipse_shadow(p, 48)
+		if tex.has("obj_plot"):
+			var mod := Color(1, 1, 1) if str(plot.owner) != "" else Color(0.8, 0.8, 0.8, 0.85)
+			draw_texture_rect(tex["obj_plot"], Rect2(p - Vector2(62, 78), Vector2(124, 92)), false, mod)
+		if str(plot.owner) != "":
+			var label := "%s%s" % [plot.owner, " (building)" if float(state.get("day", 0)) < float(plot.build_done_day) else ""]
+			if plot.get("warning", false): label += " !expires soon"
+			_queue_label(p + Vector2(0, 24), label, 40)
+	for pname in positions:
+		if pname == state.get("name", ""): continue
+		var pp: Array = positions[pname]
+		_draw_char(iso(Vector2(pp[0], pp[1])), pname, 80)
+	_draw_char(iso(player), state.get("name", "You"), 100)
+	_flush_labels()
+
+func _queue_label(center: Vector2, text: String, prio: int) -> void:
+	label_queue.append([center, text, prio])
+
+func _flush_labels() -> void:
+	# Highest priority first (player > other characters > buildings > plots >
+	# place names). A label shifts up/down/sideways to avoid other labels and
+	# building/character sprites; low-priority labels hide if still colliding.
+	label_queue.sort_custom(func(a, b): return a[2] > b[2])
+	var placed := []
+	var font := ThemeDB.fallback_font
+	for entry in label_queue:
+		var center: Vector2 = entry[0]; var text: String = entry[1]; var prio: int = entry[2]
+		var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 16.0
+		var best := center; var best_penalty := 1e9
+		for off in [Vector2.ZERO, Vector2(0, -26), Vector2(0, 26), Vector2(-w * 0.6, -14),
+				Vector2(w * 0.6, -14), Vector2(0, -52), Vector2(0, 52), Vector2(-w * 0.6, 14), Vector2(w * 0.6, 14)]:
+			var rect := Rect2(center + off - Vector2(w * 0.5, 11), Vector2(w, 22))
+			var penalty := 0.0
+			for r in placed:
+				if rect.intersects(r): penalty += 10.0
+			for r in avoid_rects:
+				if rect.intersects(r): penalty += 3.0
+			penalty += off.length() * 0.01 # prefer staying at the anchor
+			if penalty < best_penalty: best_penalty = penalty; best = center + off
+			if penalty < 0.5: break
+		if best_penalty >= 10.0 and prio < 60: continue # hide colliding place/plot labels
+		placed.append(Rect2(best - Vector2(w * 0.5, 11), Vector2(w, 22)))
+		_draw_label(best, text)
+
+func _draw_label(center: Vector2, text: String) -> void:
+	var font := ThemeDB.fallback_font
+	var w := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 16.0
+	var rect := Rect2(center - Vector2(w * 0.5, 11), Vector2(w, 22))
+	draw_rect(rect, Color(0.12, 0.09, 0.05, 0.72))
+	draw_rect(rect, Color(1, 0.85, 0.45, 0.9), false, 1.5)
+	draw_string(font, center + Vector2(-w * 0.5 + 8, 5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1, 0.96, 0.85))
+
+func _river_point(y: float) -> Vector2:
+	return Vector2(20.0 + sin(y * 0.4) * 2.0, y)
+
+func _draw_river() -> void:
+	# One continuous river: sandy banks, water ribbon, light centre line,
+	# from the northern hills down to a foamy mouth in the sea.
+	var pts := PackedVector2Array()
+	var bank_pts := PackedVector2Array()
+	var y := 11.0
+	while y <= 59.0:
+		pts.append(iso(_river_point(y)))
+		if y <= 55.5: bank_pts.append(iso(_river_point(y))) # banks stop at the shore
+		y += 0.75
+	draw_polyline(bank_pts, Color(0.85, 0.74, 0.5), 30.0) # banks
+	draw_polyline(pts, Color(0.25, 0.6, 0.88), 20.0) # water
+	draw_polyline(pts, Color(0.55, 0.82, 0.97, 0.8), 7.0) # sparkle line
+	for i in range(6): # foam at the mouth
+		var fp := iso(_river_point(57.5 + i * 0.35)) + Vector2(sin(i * 2.4) * 16.0, i * 3.0)
+		draw_arc(fp, 9.0 + i * 2.0, 0, TAU, 20, Color(1, 1, 1, 0.55), 2.0)
+	_queue_label(iso(_river_point(47.0)) + Vector2(-66, 14), "River — pan gold", 20)
+
+func _draw_dock() -> void:
+	# Plank pier from the end of the town road out into the sea, ship moored
+	# alongside (east side), crates/barrels and a port sign on the quay.
+	var corners := [iso(Vector2(31.45, 55.6)), iso(Vector2(32.55, 55.6)),
+		iso(Vector2(32.55, 59.9)), iso(Vector2(31.45, 59.9))]
+	draw_colored_polygon(PackedVector2Array(corners), Color(0.55, 0.4, 0.25))
+	for i in range(11): # plank seams across the deck
+		var t := i / 10.0
+		draw_line(corners[0].lerp(corners[3], t), corners[1].lerp(corners[2], t), Color(0.4, 0.28, 0.16), 2.0)
+	draw_polyline(PackedVector2Array([corners[0], corners[3]]), Color(0.35, 0.24, 0.14), 4.0)
+	draw_polyline(PackedVector2Array([corners[1], corners[2]]), Color(0.35, 0.24, 0.14), 4.0)
+	for i in range(5): # mooring posts
+		var t := i / 4.0
+		draw_circle(corners[0].lerp(corners[3], t) + Vector2(0, 5), 4.5, Color(0.3, 0.2, 0.12))
+		draw_circle(corners[1].lerp(corners[2], t) + Vector2(0, 5), 4.5, Color(0.3, 0.2, 0.12))
+	# cargo on the quay: generated crate/barrel sprites with contact shadows
+	for item in [["obj_crate", Vector2(30.35, 56.5), 44.0], ["obj_barrel", Vector2(30.95, 57.1), 36.0],
+			["obj_barrel", Vector2(30.15, 57.3), 32.0], ["obj_crate", Vector2(33.35, 56.2), 38.0]]:
+		var ip := iso(item[1]); var ih: float = item[2]
+		draw_ellipse_shadow(ip, ih * 0.55)
+		if tex.has(item[0]):
+			var t: Texture2D = tex[item[0]]
+			var iw := ih * t.get_width() / t.get_height()
+			draw_texture_rect(t, Rect2(ip - Vector2(iw * 0.5, ih - 4), Vector2(iw, ih)), false)
+	var ship := iso(Vector2(36.4, 60.4))
+	draw_ellipse_shadow(ship, 66)
+	if tex.has("obj_dock_ship"):
+		draw_texture_rect(tex["obj_dock_ship"], Rect2(ship - Vector2(88, 104), Vector2(176, 126)), false)
+	_queue_label(iso(Vector2(30.2, 58.6)) + Vector2(-34, 20), "Port Prospera", 20)
+
+func draw_ellipse_shadow(p: Vector2, r: float = 34.0) -> void:
+	draw_set_transform(p + Vector2(6, 4), 0, Vector2(1, 0.45))
+	draw_circle(Vector2.ZERO, r, Color(0, 0, 0, 0.22))
+	draw_set_transform(Vector2.ZERO, 0, Vector2.ONE)
+
+func _draw_char(p: Vector2, label: String, prio: int = 80) -> void:
+	draw_ellipse_shadow(p, 26)
+	if tex.has("cole_se_1"): draw_texture_rect(tex["cole_se_1"], Rect2(p - Vector2(24, 58), Vector2(48, 60)), false)
+	avoid_rects.append(Rect2(p - Vector2(24, 58), Vector2(48, 60)))
+	_queue_label(p + Vector2(0, 18), label, prio)

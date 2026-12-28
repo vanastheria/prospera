@@ -1,0 +1,5 @@
+# Replace with Van's domain after approval. Caddy gets Let's Encrypt certs
+# automatically, giving clients wss://prospera.example.com/ws
+prospera.example.com {
+	reverse_proxy /ws 127.0.0.1:7777
+}

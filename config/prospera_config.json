@@ -1,0 +1,57 @@
+{
+ "build_days_max": 5,
+ "build_days_min": 3,
+ "contracts": {
+  "180": 450,
+  "30": 100,
+  "60": 180
+ },
+ "day_seconds_real": 3600,
+ "deposit_count": 140,
+ "deposit_respawn_days": 7,
+ "expiry_warning_days": 5,
+ "gold_price_base": 10.0,
+ "gold_price_drop_per_gram_sold": 0.01,
+ "gold_price_min": 4.0,
+ "gold_price_recovery_per_day": 0.5,
+ "max_contracts_per_player": 3,
+ "max_players": 50,
+ "mine_yield_base_grams": 6.0,
+ "offline_grams_per_day": 18.0,
+ "pan_grams_max": 2.0,
+ "pan_grams_min": 0.5,
+ "password_hash_iterations": 10000,
+ "password_min_length": 6,
+ "renewal_priority_days": 5,
+ "rich_deposit_chance": 0.12,
+ "server_port": 7777,
+ "server_url": "ws://127.0.0.1:7777",
+ "starting_coins": 650,
+ "survey_cost": 10,
+ "test_day_seconds": 4,
+ "tls_cert_path": "",
+ "tls_key_path": "",
+ "tools": [
+  {
+   "name": "Wooden Pick",
+   "power": 1.0,
+   "price": 80
+  },
+  {
+   "name": "Iron Pick",
+   "power": 1.8,
+   "price": 300
+  },
+  {
+   "name": "Steel Pick",
+   "power": 3.0,
+   "price": 900
+  },
+  {
+   "name": "Golden Pick",
+   "power": 5.0,
+   "price": 3000
+  }
+ ],
+ "warehouse_capacity_grams": 500.0
+}
