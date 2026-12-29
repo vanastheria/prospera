@@ -14,6 +14,11 @@ var tex := {}
 var name_edit: LineEdit
 var pass_edit: LineEdit
 var login_box: Control
+var loading_box: Control
+var load_fill: ColorRect
+var load_pct: Label
+var load_tip: Label
+var status_layer: CanvasLayer
 var logged_in := false
 var cfg := {}
 var status: Label
@@ -59,19 +64,18 @@ func _ready() -> void:
 		var path := "res://assets/%s.png" % k
 		if ResourceLoader.exists(path): tex[k] = load(path)
 	var ui := CanvasLayer.new(); add_child(ui)
-	login_box = Control.new(); ui.add_child(login_box)
-	var panel := Panel.new(); panel.position = Vector2(14, 12); panel.size = Vector2(566, 92); login_box.add_child(panel)
-	var title := Label.new(); title.text = "Prospera — login  (server: %s)" % _server_url()
-	title.position = Vector2(28, 20); login_box.add_child(title)
-	name_edit = LineEdit.new(); name_edit.placeholder_text = "Account name"; name_edit.position = Vector2(28, 50); name_edit.size = Vector2(170, 36); login_box.add_child(name_edit)
-	pass_edit = LineEdit.new(); pass_edit.placeholder_text = "Password"; pass_edit.secret = true
-	pass_edit.position = Vector2(206, 50); pass_edit.size = Vector2(150, 36); login_box.add_child(pass_edit)
-	reg_btn = Button.new(); var reg := reg_btn; reg.text = "Register"; reg.position = Vector2(364, 50); reg.size = Vector2(100, 36); login_box.add_child(reg)
-	reg.pressed.connect(func(): _auth(true))
-	join_btn = Button.new(); var join := join_btn; join.text = "Login"; join.position = Vector2(472, 50); join.size = Vector2(90, 36); login_box.add_child(join)
-	join.pressed.connect(func(): _auth(false))
+	var login_layer := CanvasLayer.new(); login_layer.layer = 5; add_child(login_layer)
+	var loading_layer := CanvasLayer.new(); loading_layer.layer = 10; add_child(loading_layer)
+	_build_login(login_layer)
+	_build_loading(loading_layer)
+	status_layer = login_layer
 	hud = Label.new(); hud.position = Vector2(20, 16); ui.add_child(hud)
-	status = Label.new(); status.position = Vector2(20, 42); ui.add_child(status)
+	status = Label.new(); status.add_theme_font_size_override("font_size", 16)
+	status.add_theme_color_override("font_color", Color(1, 0.95, 0.85))
+	status.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	status.add_theme_constant_override("shadow_offset_x", 1); status.add_theme_constant_override("shadow_offset_y", 1)
+	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; status.size = Vector2(560, 54)
+	status_layer.add_child(status); _place_status()
 	hint = Label.new(); hint.position = Vector2(20, 66); ui.add_child(hint)
 	plot_info = Label.new(); plot_info.position = Vector2(20, 640); plot_info.add_theme_font_size_override("font_size", 18); ui.add_child(plot_info)
 	# group: tool=near Tool Shop, land=near Land Office, gold=near Gold Buyer,
@@ -96,6 +100,14 @@ func _ready() -> void:
 		y += 38
 	status.text = _offline_notice() if _mixed_content_blocked() else "Register, then login. Tap a plot to see its status. WASD/right-click to walk."
 	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--screenshot-loading="):
+			await get_tree().create_timer(1.1).timeout
+			get_viewport().get_texture().get_image().save_png(a.trim_prefix("--screenshot-loading="))
+			get_tree().quit(); return
+		if a.begins_with("--screenshot-login="):
+			await get_tree().create_timer(3.0).timeout
+			get_viewport().get_texture().get_image().save_png(a.trim_prefix("--screenshot-login="))
+			get_tree().quit(); return
 		if a.begins_with("--screenshot="):
 			name_edit.text = "Cole"; pass_edit.text = "prospera-test"
 			_auth(true)
@@ -107,6 +119,138 @@ func _ready() -> void:
 			await get_tree().create_timer(0.6).timeout
 			get_viewport().get_texture().get_image().save_png(a.trim_prefix("--screenshot="))
 			get_tree().quit()
+
+func _style(bg: Color, border: Color, radius: int = 14, bw: int = 2) -> StyleBoxFlat:
+	var st := StyleBoxFlat.new(); st.bg_color = bg; st.border_color = border
+	st.set_border_width_all(bw); st.set_corner_radius_all(radius)
+	st.content_margin_left = 14; st.content_margin_right = 14
+	st.content_margin_top = 8; st.content_margin_bottom = 8
+	return st
+
+func _label(parent: Control, text: String, pos: Vector2, size: int, color: Color, width: float = 0) -> Label:
+	var l := Label.new(); l.text = text; l.position = pos
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	l.add_theme_constant_override("shadow_offset_x", 2); l.add_theme_constant_override("shadow_offset_y", 2)
+	if width > 0: l.size = Vector2(width, size + 14); l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	parent.add_child(l); return l
+
+func _bg(parent: Control, path: String) -> void:
+	var tr := TextureRect.new()
+	if ResourceLoader.exists(path): tr.texture = load(path)
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	tr.set_anchors_preset(Control.PRESET_FULL_RECT); parent.add_child(tr)
+	var dim := ColorRect.new(); dim.color = Color(0.05, 0.03, 0.08, 0.28)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT); parent.add_child(dim)
+
+func _place_status() -> void:
+	if status == null: return
+	if logged_in:
+		status.position = Vector2(20, 42); status.size = Vector2(900, 30)
+		status.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	else:
+		var vp := get_viewport_rect().size
+		status.position = Vector2(vp.x * 0.5 - 280, vp.y * 0.5 + 196); status.size = Vector2(560, 54)
+		status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+func _build_loading(ui: CanvasLayer) -> void:
+	loading_box = Control.new(); loading_box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	loading_box.mouse_filter = Control.MOUSE_FILTER_STOP; ui.add_child(loading_box)
+	_bg(loading_box, "res://assets/ui_loading_bg.jpg")
+	var vp := get_viewport_rect().size
+	var cx := vp.x * 0.5
+	if tex.has("icon_pickaxe"):
+		var icon := TextureRect.new(); icon.texture = tex["icon_pickaxe"]
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE; icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon.position = Vector2(cx - 44, 52); icon.size = Vector2(88, 88); loading_box.add_child(icon)
+	var title := _label(loading_box, "P R O S P E R A", Vector2(cx - 400, 138), 84, Color(1, 0.85, 0.35), 800)
+	title.add_theme_color_override("font_outline_color", Color(0.35, 0.18, 0.02))
+	title.add_theme_constant_override("outline_size", 14)
+	_label(loading_box, "~ The Island of Gold ~", Vector2(cx - 300, 238), 30, Color(1, 0.96, 0.85), 600)
+	# progress bar: dark trough, golden fill, percent + rotating tips
+	var bar := Panel.new(); bar.position = Vector2(cx - 320, vp.y - 118); bar.size = Vector2(640, 30)
+	bar.add_theme_stylebox_override("panel", _style(Color(0.08, 0.05, 0.03, 0.85), Color(1, 0.8, 0.4), 15, 2))
+	loading_box.add_child(bar)
+	load_fill = ColorRect.new(); load_fill.color = Color(1, 0.72, 0.2)
+	load_fill.position = Vector2(cx - 314, vp.y - 112); load_fill.size = Vector2(0, 18); loading_box.add_child(load_fill)
+	load_pct = _label(loading_box, "0%", Vector2(cx - 100, vp.y - 150), 24, Color(1, 0.92, 0.7), 200)
+	load_tip = _label(loading_box, "Sailing to Port Prospera...", Vector2(cx - 400, vp.y - 78), 20, Color(1, 0.97, 0.9), 800)
+	_run_loading()
+
+func _run_loading() -> void:
+	var tips := ["Sailing to Port Prospera...", "Survey before you rent: rich land hides anywhere.",
+		"Gold prices fall when everyone sells. Time your sale!", "Broke? Pan the river for free gold."]
+	var start := Time.get_ticks_msec()
+	while true:
+		await get_tree().create_timer(0.05).timeout
+		var f := clampf((Time.get_ticks_msec() - start) / 2400.0, 0.0, 1.0)
+		if load_fill != null: load_fill.size.x = 628.0 * f
+		if load_pct != null: load_pct.text = "%d%%" % int(f * 100.0)
+		if load_tip != null: load_tip.text = tips[mini(int(f * tips.size()), tips.size() - 1)]
+		if f >= 1.0: break
+	var tw := create_tween()
+	tw.tween_property(loading_box, "modulate:a", 0.0, 0.45)
+	tw.tween_callback(func(): loading_box.visible = false)
+
+func _build_login(ui: CanvasLayer) -> void:
+	login_box = Control.new(); login_box.set_anchors_preset(Control.PRESET_FULL_RECT)
+	login_box.mouse_filter = Control.MOUSE_FILTER_STOP; ui.add_child(login_box)
+	_bg(login_box, "res://assets/ui_login_bg.jpg")
+	var vp := get_viewport_rect().size
+	var cx := vp.x * 0.5; var cy := vp.y * 0.5
+	# Cole & June flank the panel
+	for entry in [["cole_se_1", cx - 330], ["june_se_1", cx + 216]]:
+		if tex.has(entry[0]):
+			var spr := TextureRect.new(); spr.texture = tex[entry[0]]
+			spr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE; spr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			spr.position = Vector2(entry[1], cy + 66); spr.size = Vector2(114, 140); login_box.add_child(spr)
+	var panel := Panel.new(); panel.position = Vector2(cx - 240, cy - 238); panel.size = Vector2(480, 428)
+	panel.add_theme_stylebox_override("panel", _style(Color(0.13, 0.09, 0.06, 0.92), Color(1, 0.8, 0.4), 20, 3))
+	login_box.add_child(panel)
+	var title := _label(login_box, "PROSPERA", Vector2(cx - 240, cy - 224), 56, Color(1, 0.85, 0.35), 480)
+	title.add_theme_color_override("font_outline_color", Color(0.35, 0.18, 0.02))
+	title.add_theme_constant_override("outline_size", 10)
+	_label(login_box, "Rent land. Mine gold. Get rich.", Vector2(cx - 240, cy - 158), 20, Color(1, 0.94, 0.82), 480)
+	_label(login_box, "Account name", Vector2(cx - 196, cy - 112), 17, Color(1, 0.9, 0.7))
+	name_edit = LineEdit.new(); name_edit.placeholder_text = "e.g. ColeTheMiner"
+	name_edit.position = Vector2(cx - 196, cy - 86); name_edit.size = Vector2(392, 46)
+	name_edit.add_theme_font_size_override("font_size", 20)
+	name_edit.add_theme_stylebox_override("normal", _style(Color(0.98, 0.94, 0.85), Color(0.75, 0.55, 0.25), 10, 2))
+	name_edit.add_theme_stylebox_override("focus", _style(Color(1, 0.98, 0.92), Color(1, 0.75, 0.25), 10, 3))
+	name_edit.add_theme_color_override("font_color", Color(0.2, 0.13, 0.06))
+	name_edit.add_theme_color_override("font_placeholder_color", Color(0.55, 0.45, 0.32))
+	login_box.add_child(name_edit)
+	_label(login_box, "Password", Vector2(cx - 196, cy - 28), 17, Color(1, 0.9, 0.7))
+	pass_edit = LineEdit.new(); pass_edit.placeholder_text = "Your password"; pass_edit.secret = true
+	pass_edit.position = Vector2(cx - 196, cy - 2); pass_edit.size = Vector2(392, 46)
+	pass_edit.add_theme_font_size_override("font_size", 20)
+	pass_edit.add_theme_stylebox_override("normal", _style(Color(0.98, 0.94, 0.85), Color(0.75, 0.55, 0.25), 10, 2))
+	pass_edit.add_theme_stylebox_override("focus", _style(Color(1, 0.98, 0.92), Color(1, 0.75, 0.25), 10, 3))
+	pass_edit.add_theme_color_override("font_color", Color(0.2, 0.13, 0.06))
+	pass_edit.add_theme_color_override("font_placeholder_color", Color(0.55, 0.45, 0.32))
+	login_box.add_child(pass_edit)
+	pass_edit.text_submitted.connect(func(_t): _auth(false))
+	join_btn = Button.new(); join_btn.text = "LOGIN"
+	join_btn.position = Vector2(cx - 196, cy + 60); join_btn.size = Vector2(392, 56)
+	join_btn.add_theme_font_size_override("font_size", 26)
+	join_btn.add_theme_stylebox_override("normal", _style(Color(0.95, 0.62, 0.12), Color(1, 0.88, 0.45), 14, 3))
+	join_btn.add_theme_stylebox_override("hover", _style(Color(1, 0.72, 0.2), Color(1, 0.92, 0.55), 14, 3))
+	join_btn.add_theme_stylebox_override("pressed", _style(Color(0.82, 0.5, 0.08), Color(1, 0.88, 0.45), 14, 3))
+	join_btn.add_theme_stylebox_override("disabled", _style(Color(0.5, 0.42, 0.3), Color(0.7, 0.6, 0.4), 14, 2))
+	join_btn.add_theme_color_override("font_color", Color(0.25, 0.13, 0.02))
+	login_box.add_child(join_btn); join_btn.pressed.connect(func(): _auth(false))
+	reg_btn = Button.new(); reg_btn.text = "New miner?  Register"
+	reg_btn.position = Vector2(cx - 196, cy + 126); reg_btn.size = Vector2(392, 44)
+	reg_btn.add_theme_font_size_override("font_size", 20)
+	reg_btn.add_theme_stylebox_override("normal", _style(Color(0.2, 0.35, 0.38, 0.95), Color(0.55, 0.85, 0.85), 12, 2))
+	reg_btn.add_theme_stylebox_override("hover", _style(Color(0.26, 0.45, 0.48, 0.95), Color(0.7, 0.95, 0.95), 12, 2))
+	reg_btn.add_theme_stylebox_override("pressed", _style(Color(0.14, 0.26, 0.28, 0.95), Color(0.55, 0.85, 0.85), 12, 2))
+	reg_btn.add_theme_stylebox_override("disabled", _style(Color(0.3, 0.32, 0.32), Color(0.5, 0.55, 0.55), 12, 2))
+	reg_btn.add_theme_color_override("font_color", Color(0.92, 1, 1))
+	login_box.add_child(reg_btn); reg_btn.pressed.connect(func(): _auth(true))
+	_label(login_box, "Server: " + _server_url(), Vector2(18, vp.y - 36), 15, Color(1, 0.95, 0.85, 0.9))
 
 func _server_url() -> String:
 	# Address lives in config/prospera_config.json ("server_url").
@@ -135,7 +279,7 @@ func _set_auth_enabled(on: bool) -> void:
 func _reset_connection(msg: String) -> void:
 	connected = false; connecting = false; logged_in = false
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
-	login_box.visible = true
+	login_box.visible = true; _place_status()
 	_set_auth_enabled(true)
 	status.text = msg
 
@@ -194,7 +338,8 @@ func _act(act: String, args: Dictionary) -> void:
 	state = s
 	if not logged_in:
 		logged_in = true
-		login_box.visible = false # login form disappears once inside
+		login_box.visible = false # login screen disappears once inside
+		_place_status()
 	hud.text = "%s  Coins %d  Gold %.1fg  Warehouse %.1fg  Day %.1f  Price %.1f/g  Tool %s" % [
 		s.name, s.coins, s.gold, s.warehouse, s.day, s.price,
 		"none" if int(s.tool) < 0 else s.tools[int(s.tool)].name]
